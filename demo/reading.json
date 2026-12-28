@@ -1,0 +1,49 @@
+[
+  ["A small model can answer many questions on its own.", "许多问题，小模型就能独立回答。"],
+  [
+    "For harder questions, a router can ask a larger model for help.",
+    "遇到较难的问题时，路由器可以向更大的模型求助。"
+  ],
+  [
+    "The challenge is to decide when that extra work is worthwhile.",
+    "难点在于判断，何时值得为此付出额外的计算开销。"
+  ],
+  [
+    "Consider an agent that runs a test after editing a file.",
+    "假设智能体修改了一个文件，随后运行测试。"
+  ],
+  ["A failed test provides new evidence about the task.", "测试失败为理解任务提供了新线索。"],
+  [
+    "The routing policy can use this evidence to choose the next model.",
+    "路由策略可以利用这条线索，决定下一步调用哪个模型。"
+  ],
+  [
+    "Switching too often can increase inference cost without improving the final answer.",
+    "过于频繁地切换模型，可能会抬高推理成本，却无法改善最终答案。"
+  ],
+  [
+    "A useful baseline makes decisions at regular intervals.",
+    "一种实用的基线方法是按固定间隔做决策。"
+  ],
+  ["Both policies should receive the same budget.", "两种策略应当获得相同的预算。"],
+  ["A fair comparison starts from the same state.", "公平的比较要从相同的状态开始。"],
+  [
+    "Keep the input, tool history, and remaining budget fixed.",
+    "保持输入、工具调用历史和剩余预算不变。"
+  ],
+  ["Run each policy separately and record the outcome.", "分别运行每种策略，记录各自的结果。"],
+  ["Record failures as well as successes.", "成功和失败都要记录。"],
+  [
+    "If a tool fails, save its error message and the time of the attempt.",
+    "如果工具调用失败，请保留错误信息和尝试的时间。"
+  ],
+  [
+    "A single example cannot establish that a policy is better.",
+    "仅凭一个例子，无法证明某种策略更好。"
+  ],
+  [
+    "Compare both quality and inference cost across tasks.",
+    "应在多项任务上同时比较质量与推理成本。"
+  ],
+  ["A fair comparison starts from the same state.", "公平的比较要从相同的状态开始。"]
+]

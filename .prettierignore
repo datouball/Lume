@@ -1,0 +1,8 @@
+node_modules
+dist
+build
+demo/index.html
+coverage
+test-results
+tmp
+package-lock.json

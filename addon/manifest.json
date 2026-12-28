@@ -1,0 +1,16 @@
+{
+  "manifest_version": 2,
+  "name": "Lume · 微光",
+  "version": "0.1.0",
+  "author": "Lume contributors",
+  "description": "在 Zotero PDF 旁逐句阅读中文译文，双向定位、维护术语，并将译文保存到批注。",
+  "icons": { "48": "icon.svg", "96": "icon.svg" },
+  "applications": {
+    "zotero": {
+      "id": "lume-reader@lume.local",
+      "strict_min_version": "10.0",
+      "strict_max_version": "10.*",
+      "update_url": "https://lume.invalid/updates.json"
+    }
+  }
+}

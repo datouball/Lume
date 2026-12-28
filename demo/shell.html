@@ -1,0 +1,581 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="color-scheme" content="light" />
+    <title>微光 · Lume ｜离线试读</title>
+    <style>
+      :root {
+        --dock: clamp(390px, 36vw, 565px);
+        --green: #246955;
+        --ink: #1e302c;
+        --muted: #62726a;
+        --line: #d6ddd7;
+        --white: #fff;
+        --sans:
+          -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+        --serif: Georgia, "Times New Roman", serif;
+        font: 14px/1.5 var(--sans);
+        color: var(--ink);
+        background: #f3f4f0;
+        -webkit-font-smoothing: antialiased;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        height: 100%;
+        overflow: hidden;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        padding: 0;
+        margin: 0;
+      }
+      svg {
+        display: block;
+        flex: none;
+      }
+      button {
+        font: inherit;
+        cursor: pointer;
+        color: inherit;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        appearance: none;
+        border-radius: 7px;
+        border: 0;
+        background: transparent;
+        padding: 7px 10px;
+        transition: background 0.16s;
+      }
+      button:hover {
+        background: #e6ede8;
+        color: var(--green);
+      }
+      button:disabled {
+        opacity: 0.38;
+        cursor: default;
+      }
+      button:focus-visible,
+      .en:focus-visible {
+        outline: 2px solid var(--green);
+        outline-offset: 3px;
+      }
+      .top {
+        flex: none;
+        display: flex;
+        align-items: center;
+        background: #fafbf8;
+        border-bottom: 1px solid var(--line);
+        min-height: 57px;
+        padding: 9px 24px;
+        gap: 20px;
+        color: #56645f;
+        user-select: none;
+      }
+      .logotype {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        font: 600 24px/1 var(--serif);
+        color: var(--green);
+        letter-spacing: -0.04em;
+      }
+      .logotype svg {
+        margin-bottom: 3px;
+      }
+      .badge {
+        font-size: 12px;
+        color: #63736c;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        white-space: nowrap;
+        border-left: 1px solid var(--line);
+        padding-left: 19px;
+        line-height: 16px;
+      }
+      .main-title {
+        flex: 1;
+        min-width: 0;
+        text-align: center;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        overflow: hidden;
+        font-weight: 500;
+        font-size: 13px;
+      }
+      .top-actions {
+        display: flex;
+        gap: 7px;
+        align-items: center;
+      }
+      .top-actions button {
+        font-size: 13px;
+        white-space: nowrap;
+      }
+      .top-actions .selected {
+        color: var(--green);
+        background: #e7f0e9;
+      }
+      .work {
+        flex: 1;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) var(--dock);
+        min-height: 0;
+        min-width: 0;
+      }
+      .work.closed {
+        grid-template-columns: 1fr;
+      }
+      .source {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+        position: relative;
+        background: #e9ece7;
+      }
+      .strip {
+        height: 43px;
+        background: #f6f7f3;
+        border-bottom: 1px solid var(--line);
+        min-height: 43px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 5px 23px;
+        gap: 15px;
+        color: var(--muted);
+        font-size: 12px;
+        user-select: none;
+      }
+      .strip strong {
+        font-weight: 550;
+        letter-spacing: 0.06em;
+      }
+      .strip span {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .strip button {
+        border-radius: 5px;
+        padding: 6px;
+      }
+      .strip .pages-nav {
+        gap: 5px;
+        font-variant-numeric: tabular-nums;
+      }
+      .sheets {
+        overflow: auto;
+        min-height: 0;
+        flex: 1;
+        container-type: inline-size;
+        scrollbar-width: thin;
+        scrollbar-color: #c4cfc6 transparent;
+        padding: 21px clamp(15px, 3.3vw, 48px) 38px;
+        scroll-padding: 22px;
+        overscroll-behavior: contain;
+      }
+      .paper {
+        width: 100%;
+        max-width: 850px;
+        margin: 0 auto 26px;
+        background: var(--white);
+        box-shadow:
+          0 1px 3px #22362912,
+          0 15px 35px #18362707;
+        border: 1px solid #dce0d9;
+        padding: clamp(28px, 6cqi, 54px) clamp(25px, 8cqi, 72px) 38px;
+        position: relative;
+        font: clamp(16px, 2.48cqi, 19px)/1.64 var(--serif);
+        color: #212c2a;
+      }
+      .paper header,
+      .paper footer {
+        color: #63716d;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font: 10px/1.5 var(--sans);
+        user-select: none;
+      }
+      .paper header {
+        padding-bottom: 14px;
+        border-bottom: 1px solid #c3d6ce;
+        letter-spacing: 0.1em;
+      }
+      .paper header b {
+        color: var(--green);
+        font-weight: 650;
+        letter-spacing: 0.19em;
+      }
+      .paper footer {
+        border-top: 1px solid #c3d6ce;
+        padding-top: 15px;
+        margin-top: 45px;
+      }
+      .paper h1 {
+        font: 600 clamp(28px, 5.6cqi, 46px)/1.14 var(--serif);
+        margin: 1em 0 0.32em;
+        letter-spacing: -0.037em;
+        text-wrap: balance;
+      }
+      .paper .deck {
+        font: italic 1.06em/1.45 var(--serif);
+        color: #586861;
+        margin-bottom: 2em;
+      }
+      .paper h2 {
+        font: 600 1.28em/1.32 var(--serif);
+        letter-spacing: -0.023em;
+        margin: 1.38em 0 0.55em;
+      }
+      .paper h2 b {
+        font-size: 0.97em;
+        margin-right: 0.58em;
+        font-weight: 400;
+        color: var(--green);
+      }
+      .paper h3 {
+        font: 650 11px/1.4 var(--sans);
+        letter-spacing: 0.14em;
+        color: var(--green);
+        margin: 1.9em 0 1.18em;
+      }
+      .paper p {
+        margin: 0 0 0.86em;
+      }
+      .en {
+        border-radius: 3px;
+        padding: 3px 0;
+        box-decoration-break: clone;
+        -webkit-box-decoration-break: clone;
+        transition: background 0.15s;
+        cursor: text;
+        scroll-margin-block: 95px;
+      }
+      .en:hover {
+        background: #edf2ed;
+      }
+      .en.saved {
+        background: #faf1c9;
+      }
+      .sheets:not(:has(.lit)) .en.aim,
+      .en.lit {
+        background: #d7eee4;
+        box-shadow: 0 0 0 2px #d7eee4;
+      }
+      .en::selection {
+        background: #b1dacf;
+      }
+      .flow {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font: 500 12px/1.4 var(--sans);
+        color: var(--green);
+        margin: 31px 0 15px;
+        gap: 10px;
+        user-select: none;
+      }
+      .flow div {
+        padding: 15px 7px;
+        background: #eff5f0;
+        border-radius: 6px;
+        text-align: center;
+        flex: auto;
+      }
+      .flow i {
+        height: 1px;
+        width: 8%;
+        background: #608576;
+        position: relative;
+      }
+      .flow i:after {
+        content: "";
+        border: solid #608576;
+        border-width: 1px 1px 0 0;
+        position: absolute;
+        width: 5px;
+        height: 5px;
+        right: 0;
+        top: -2.5px;
+        transform: rotate(45deg);
+      }
+      .caption {
+        font: italic 0.78em/1.55 var(--serif);
+        color: #5c6963;
+      }
+      .columns {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8%;
+        font-size: 0.94em;
+      }
+      .columns h2 {
+        margin-top: 0;
+      }
+      .check {
+        border-top: 1px solid #c3d6ce;
+        margin-top: 2em;
+      }
+      aside {
+        position: relative;
+        min-width: 0;
+        min-height: 0;
+        border-left: 1px solid #d7dcd6;
+      }
+      #panel {
+        height: 100%;
+        min-height: 0;
+      }
+      #quick {
+        position: fixed;
+        z-index: 20;
+        padding: 4px;
+        background: white;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        box-shadow: 0 5px 20px #142d2321;
+        display: flex;
+        white-space: nowrap;
+        color: var(--green);
+        font-size: 13px;
+      }
+      #quick button {
+        padding: 6px 9px;
+      }
+      dialog {
+        background: #fffefa;
+        color: #273731;
+        border: 1px solid var(--line);
+        border-radius: 17px;
+        padding: 26px;
+        width: min(390px, 92vw);
+        box-shadow: 0 18px 64px #17382a26;
+      }
+      dialog::backdrop {
+        background: #1f382e2b;
+      }
+      dialog h2 {
+        font-size: 18px;
+        margin: 0 0 10px;
+      }
+      dialog p {
+        font-size: 14px;
+        line-height: 1.75;
+        color: var(--muted);
+        margin-bottom: 23px;
+      }
+      dialog div {
+        display: flex;
+        justify-content: flex-end;
+        gap: 9px;
+      }
+      #yes {
+        background: var(--green);
+        color: #fff;
+      }
+      .hint {
+        flex: 1;
+        justify-content: center;
+      }
+      @container (max-width:610px) {
+        .columns {
+          display: block;
+        }
+        .paper header {
+          font-size: 9px;
+          letter-spacing: 0.08em;
+        }
+        .paper h2 {
+          margin-top: 1.3em;
+        }
+        .paper .deck {
+          font-size: 0.95em;
+        }
+      }
+      @media (max-width: 980px) {
+        .hint {
+          font-size: 11px;
+        }
+        .top {
+          padding: 9px 15px;
+          gap: 12px;
+        }
+        .badge {
+          padding-left: 13px;
+        }
+        .paper header span {
+          display: none;
+        }
+      }
+      @media (max-width: 760px) {
+        .main-title,
+        .strip .hint {
+          display: none;
+        }
+        .top {
+          min-height: 47px;
+          padding: 6px 10px;
+        }
+        .top-actions {
+          margin-left: auto;
+          gap: 3px;
+        }
+        .top-actions button {
+          font-size: 12px;
+          padding: 7px;
+        }
+        .badge {
+          font-size: 11px;
+        }
+        .logotype {
+          font-size: 21px;
+        }
+        .logotype svg {
+          width: 22px;
+        }
+        .work {
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-rows: 1fr 1fr;
+        }
+        .work.closed {
+          grid-template-rows: 1fr;
+        }
+        aside {
+          border-left: 0;
+          border-top: 1px solid #cdd8ce;
+        }
+        .strip {
+          padding: 4px 12px;
+          min-height: 35px;
+        }
+        .sheets {
+          padding: 10px;
+        }
+        .paper {
+          padding: 24px;
+        }
+      }
+      @media (max-width: 370px) {
+        .badge {
+          display: none;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="top">
+      <div class="logotype">Lume</div>
+      <span class="badge">离线试读</span>
+      <div class="main-title">Choosing a Model at the Right Time</div>
+      <div class="top-actions">
+        <button id="reset">重置示例</button>
+        <button id="toggle" class="selected" aria-pressed="true">微光</button>
+      </div>
+    </header>
+    <div class="work">
+      <section class="source" aria-label="英文例文">
+        <div class="strip">
+          <strong>英文原文</strong>
+          <span class="hint">点击或划选例句，查看预置译文</span>
+          <span class="pages-nav"
+            ><button id="prev" aria-label="上一页"></button><span id="page">1 / 2</span
+            ><button id="next" aria-label="下一页"></button
+          ></span>
+        </div>
+        <div class="sheets" tabindex="0">
+          <article lang="en" class="paper" id="one">
+            <header><b>LUME &nbsp; / &nbsp; READING NOTES</b><span>MACHINE LEARNING</span></header>
+            <h1>Choosing a Model at the Right Time</h1>
+            <p class="deck">A short introduction to event-driven routing</p>
+            <h3>ABSTRACT</h3>
+            <p data-lines="0,1,2"></p>
+            <h2><b>1</b>Signals from an agent</h2>
+            <p data-lines="3,4,5"></p>
+            <p data-lines="6"></p>
+            <h2><b>2</b>Defining a baseline</h2>
+            <p data-lines="7,8"></p>
+            <div class="flow">
+              <div>Read input</div>
+              <i></i>
+              <div>Run test</div>
+              <i></i>
+              <div>Choose model</div>
+            </div>
+            <p class="caption">
+              <b>Figure 1.</b> A test result can inform the next routing decision.
+            </p>
+            <footer>
+              <span>Illustrative text for bilingual reading</span><span>01 &nbsp;/&nbsp; 02</span>
+            </footer>
+          </article>
+          <article lang="en" class="paper" id="two">
+            <header><b>LUME &nbsp; / &nbsp; READING NOTES</b><span>MACHINE LEARNING</span></header>
+            <h1>Comparing routing policies</h1>
+            <p class="deck">An example with two columns and a repeated sentence.</p>
+            <div class="columns">
+              <div>
+                <h2><b>3</b>Matched inputs</h2>
+                <p data-lines="9,10"></p>
+                <p data-lines="11"></p>
+              </div>
+              <div>
+                <h2><b>4</b>Error reporting</h2>
+                <p data-lines="12,13"></p>
+                <p data-lines="14,15"></p>
+              </div>
+            </div>
+            <div class="check">
+              <h3>READING CHECK</h3>
+              <p data-lines="16"></p>
+              <p class="caption">
+                The line above also appears in Section 3. Selecting each occurrence should retain
+                its own location, even when the translation is identical.
+              </p>
+            </div>
+            <footer>
+              <span>Illustrative text for bilingual reading</span><span>02 &nbsp;/&nbsp; 02</span>
+            </footer>
+          </article>
+        </div>
+        <div id="quick" hidden></div>
+      </section>
+      <aside aria-label="微光侧栏"><div id="panel"></div></aside>
+    </div>
+    <dialog id="confirm">
+      <h2>重置试读示例</h2>
+      <p>这会恢复示例的译文、术语和排版。不会影响 Zotero 中的任何内容。</p>
+      <div><button id="no">取消</button><button id="yes">重置</button></div>
+    </dialog>
+    <!-- SCRIPT -->
+  </body>
+</html>

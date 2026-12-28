@@ -1,0 +1,46 @@
+name: Build and test Lume
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run format:check
+      - run: npm run check
+      - name: Install test browser
+        run: ./node_modules/.bin/playwright-core install --with-deps chromium --only-shell
+      - run: npm run test:ui
+      - name: Prepare versioned release files for a matching tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          LUME_RELEASE_REPO: ${{ github.repository }}
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+          npm run build
+          npm run verify
+      - name: Archive the checked build
+        uses: actions/upload-artifact@v7
+        with:
+          name: Lume
+          path: |
+            dist/Lume-*.xpi
+            dist/Lume-*.xpi.sha256
+            dist/Lume-*.zip
+            dist/Lume-Preview.html
+            dist/updates.json
+          if-no-files-found: error
+          retention-days: 14
