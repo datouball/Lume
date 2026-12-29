@@ -1,5 +1,6 @@
 import type { Host } from "./host.ts";
 import { UI } from "./kit.ts";
+import { isMac, shortcut } from "./copy.ts";
 import {
   type Line,
   type Profile,
@@ -7,11 +8,15 @@ import {
   type Term,
   names,
   defaults,
+  efforts,
+  type ReasoningEffort,
   message,
   serviceName,
+  sourceOf,
   Notice,
 } from "../core/model.ts";
-import { identity, term } from "../core/terms.ts";
+import { selectedText } from "./selection.ts";
+import { identity, matched, term } from "../core/terms.ts";
 import { validateProfile } from "../core/services.ts";
 import { clean } from "../core/text.ts";
 
@@ -48,7 +53,7 @@ export class Menus {
       } else if (e.key === "Tab") {
         const focusable = Array.from(
           this.dialog.querySelectorAll<HTMLElement>(
-            "button:not(:disabled),input:not(:disabled),textarea,[tabindex='0']",
+            "button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea,[tabindex='0']",
           ),
         );
         if (!focusable.length) return;
@@ -294,11 +299,30 @@ export class Menus {
     const body = ui.e(
       "div",
       "form",
+      ui.field(
+        "选区弹窗语言",
+        ui.select(
+          "选区弹窗语言",
+          { auto: host.demo ? "跟随浏览器" : "跟随 Zotero", zh: "中文", en: "English" },
+          p.popupLanguage,
+          (popupLanguage) => host.configure({ popupLanguage }),
+        ),
+      ),
+      !host.demo &&
+        ui.field(
+          "翻译方向",
+          ui.select(
+            "翻译方向",
+            { "zh-CN": "English → 简体中文", en: "中文 → English" },
+            p.target,
+            (target) => host.configure({ target }),
+          ),
+        ),
       ui.toggle("划选后自动翻译", p.autoSelect, (v) => host.configure({ autoSelect: v })),
       ui.tip(
         host.demo
           ? "关闭后可点击例句，或划选后点「翻译」。"
-          : "关闭后仍可查看已译的句子。要翻译新内容，请点击选区旁的「微光翻译」。",
+          : "关闭后，点击选区内带绿色图标的「翻译」或 Translate 即可翻译。右栏收起时也能使用。",
       ),
       ui.toggle("新建高亮、下划线时写入译文", p.autoComment, (v) =>
         host.configure({ autoComment: v }),
@@ -314,7 +338,7 @@ export class Menus {
       ui.tip(
         host.demo
           ? "试读数据保存在浏览器本机。示例批注不会写入 Zotero。"
-          : "仅发送选中的文字与命中的术语规则。多句按句请求，AI 可能收费。不会自动换用其他服务。缓存与术语仅保存在当前 Zotero 配置目录。",
+          : "AI 翻译会发送选中文字、论文标题（如有）和命中的术语。免密翻译不附带标题。多句选区会整段发送给 AI，再按句显示，AI 可能收费。缓存与术语保存在当前 Zotero 配置目录。",
       ),
     );
     this.show("阅读设置", body, () => this.more());
@@ -347,6 +371,7 @@ export class Menus {
   }
   help() {
     const { ui, host } = this;
+    const keys = [0, 1, 2].map((i) => shortcut(i, isMac(ui.doc)));
     const c = ui.e(
       "div",
       "form",
@@ -356,7 +381,21 @@ export class Menus {
           ? "点击或划选左侧例句，右侧会显示预置译文。同一句重复选择只定位一次。"
           : "打开微光后，划选可复制的 PDF 正文即可翻译。划选已译句中的词，可直接添加术语。",
       ),
-      ui.tip("指向译文可预览原文位置，单击可跳回原文。双击可修订译文。点击空白处取消临时高亮。"),
+      ui.tip(
+        "指向译文可预览原文位置，单击可跳回原文。双击可修订原文和译文，或用清理后的原文重译。点击空白处取消临时高亮。",
+      ),
+      ui.tip(
+        "重选段内一句时，右栏保留整段并高亮对应译句。选中新文字，右键选择「拼接在上次之后」可接着读。点「历史」查看本篇译文。",
+      ),
+      ui.e("h3", "", "复制当前选区"),
+      ui.tip(
+        keys[0] +
+          " 复制原文，" +
+          keys[1] +
+          " 复制译文，" +
+          keys[2] +
+          " 复制双语。双语文本先放原文，空一行后放译文。",
+      ),
       ui.e("h3", "", "保存与修订"),
       ui.tip(
         host.demo
@@ -365,7 +404,7 @@ export class Menus {
       ),
       ui.e("h3", "", "本篇术语"),
       ui.tip(
-        "术语变更仅影响命中的句子。勾选「更新本篇已有译文」会发起新请求，保留手动修订和原有批注。",
+        "选中中文译文里的词，右键点「设为术语」，确认英文原词后，后续翻译会保留英文。勾选「更新本篇已有译文」会发起新请求，保留手动修订和原有批注。",
       ),
       ui.e("div", "version", "Lume · 微光   " + __LUME_VERSION__),
     );
@@ -383,32 +422,75 @@ export class Menus {
   }
   edit(l: Line) {
     const { host, ui } = this;
+    const original = ui.e("textarea", "field edit-input");
+    original.rows = 4;
+    original.value = sourceOf(l);
+    original.maxLength = 12000;
+    original.setAttribute("aria-label", "修订原文");
     const input = ui.e("textarea", "field edit-input");
     input.rows = 5;
     input.value = l.translation;
-    input.placeholder = "在此填写中文译文";
+    input.placeholder = "在此填写译文";
     input.setAttribute("aria-label", "修订译文");
     const save = ui.btn(
       "保存修改",
       async () => {
-        await host.book.edit(l, input.value);
+        await host.book.edit(l, input.value, original.value);
         this.hide();
       },
       "primary",
     );
-    input.addEventListener("keydown", (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") save.click();
-    });
+    for (const field of [original, input])
+      field.addEventListener("keydown", (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.isComposing) save.click();
+      });
+    const retry = ui.btn(
+      "用修改后的原文重译",
+      async () => {
+        const source = original.value;
+        if (!clean(source)) throw new Notice("请填写原文。");
+        if (input.value !== l.translation || l.edited) {
+          this.confirm(
+            "重新翻译",
+            "重译将替换手动修改的译文。",
+            "重新翻译",
+            () => {
+              this.hide();
+              return host.book.retranslate(l, source);
+            },
+            () => this.show("编辑原文与译文", content, undefined, false, input),
+          );
+          return;
+        }
+        this.hide();
+        await host.book.retranslate(l, source);
+      },
+      "outline",
+      ui.icon("retry", 15),
+      "用修改后的原文重译",
+    );
     const content = ui.e(
       "div",
       "form",
-      ui.e("blockquote", "original", l.text),
-      input,
-      ui.tip(
-        host.book.isSaved(l.id) && host.settings().autoComment
-          ? "已关联高亮。译文将同步到批注，保留你另起一行追加的评论。"
-          : "修改会保存在本篇译文中。",
+      ui.field("原文", original),
+      ui.btn(
+        "恢复 PDF 原文",
+        () => {
+          original.value = l.text;
+          original.focus();
+        },
+        "inline",
       ),
+      ui.field("译文", input),
+      retry,
+      ui.tip(
+        host.demo
+          ? "离线试读只支持内置例句。修改原文后可恢复原句再重译。"
+          : "仅修改微光中的原文。重译使用当前引擎，AI 服务可能收费。",
+      ),
+      host.book.isSaved(l.id) &&
+        host.settings().autoComment &&
+        ui.tip("已关联高亮。译文将同步到批注，保留你另起一行追加的评论。"),
       ui.e(
         "div",
         "actions",
@@ -417,11 +499,11 @@ export class Menus {
         save,
       ),
     );
-    this.show("编辑译文", content, undefined, false, input);
+    this.show("编辑原文与译文", content, undefined, false, input);
   }
   retry(l: Line) {
     const { host } = this;
-    if (!l.edited) return host.book.translate(l);
+    if (!l.edited) return host.book.retry(l);
     const name = host.demo ? "示例译文" : serviceName(host.settings());
     this.confirm("重新翻译", `将使用 ${name} 替换这句手动修订的译文。`, "重新翻译", () =>
       host.book.translate(l),
@@ -472,6 +554,89 @@ export class Menus {
         ),
       );
     this.show("本篇术语", content, () => this.more());
+  }
+  translatedTerm(word: string, sentence: string) {
+    const { ui, host } = this;
+    const { terms, lines } = host.book.paper;
+    const candidates = matched(sentence, terms)
+      .filter((t) => t.target === word)
+      .map((t) => t.source);
+    if (!candidates.length) {
+      for (const line of lines) {
+        const source = sourceOf(line);
+        if (
+          line.target !== "en" &&
+          line.translation === word &&
+          source.length <= 120 &&
+          matched(sentence, [term(source, "", true)]).length
+        )
+          candidates.push(source);
+      }
+    }
+    const unique = [...new Set(candidates.map(identity))];
+    const input = ui.input(
+      "英文原词",
+      unique.length === 1 ? candidates[0] : "",
+      "点选下方英文，或输入原词",
+    );
+    input.maxLength = 120;
+    const quote = ui.e("div", "original term-source");
+    for (const token of sentence.split(
+      /([\p{Script=Latin}\d_]+(?:[-’'][\p{Script=Latin}\d_]+)*)/u,
+    )) {
+      if (/\p{Script=Latin}/u.test(token)) quote.append(ui.e("span", "", token));
+      else quote.append(token);
+    }
+    quote.addEventListener("mouseup", (e) => {
+      if (e.button !== 0) return;
+      const target = e.target as HTMLElement;
+      const value = selectedText(quote) || (target.localName === "span" ? target.textContent : "");
+      if (value) input.value = value;
+    });
+    const save = ui.btn(
+      "保存术语",
+      () => {
+        if (!/\p{Script=Latin}/u.test(input.value)) throw new Notice("请选择对应的英文原词。");
+        const rule = term(input.value, "", true);
+        if (!matched(sentence, [rule]).length)
+          throw new Notice("请从原句中选择完整的英文单词或短语。");
+        const old = terms.find((t) => identity(t.source) === identity(rule.source));
+        const apply = () => {
+          host.book.setTerm(rule);
+          this.hide();
+          this.toast("后续翻译将保留英文「" + rule.source + "」");
+        };
+        if (old && !old.keep && old.target !== word) {
+          this.confirm(
+            "更改本篇术语",
+            "「" + rule.source + "」原来译为「" + old.target + "」，是否改为保留英文？",
+            "保留英文",
+            apply,
+            open,
+          );
+        } else apply();
+      },
+      "primary",
+    );
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) save.click();
+    });
+    const content = ui.e(
+      "div",
+      "form",
+      ui.tip("为「" + word + "」选择英文原词。点选单词或拖选短语。"),
+      quote,
+      ui.field("英文原词", input),
+      ui.tip("本篇 PDF 后续翻译将保留该英文原词，已有译文不变。"),
+      ui.e(
+        "div",
+        "actions",
+        ui.btn("取消", () => this.hide(), "secondary"),
+        save,
+      ),
+    );
+    const open = () => this.show("设为术语", content, undefined, false, input);
+    open();
   }
   termForm(source = "", existing?: Term) {
     const { ui, host } = this;
@@ -595,6 +760,25 @@ export class Menus {
     const seconds = ui.input("超时", String(current?.seconds ?? 30), "30", "number");
     seconds.min = "3";
     seconds.max = "180";
+    const choices = {
+      "": "模型默认",
+      ...Object.fromEntries(
+        Object.entries(efforts).map(([key, label]) => [key, label + " · " + key]),
+      ),
+    } as Record<ReasoningEffort | "", string>;
+    const effort = ui.select("思考强度", choices, current?.reasoningEffort ?? "");
+    const effortTip = ui.tip("");
+    const updateEffort = () => {
+      temp.disabled = !!effort.value && effort.value !== "none";
+      if (temp.disabled && (!temp.value || Number(temp.value) < 0 || Number(temp.value) > 2)) {
+        temp.value = String(current?.temperature ?? 0.2);
+      }
+      effortTip.textContent = temp.disabled
+        ? "开启思考后不发送温度。若模型不支持此档位，请改回「模型默认」。"
+        : "「模型默认」不发送思考强度参数。可用档位取决于服务和模型。";
+    };
+    effort.addEventListener("change", updateEffort);
+    updateEffort();
     let clear = false;
     const info = ui.tip(
       "本机允许 HTTP。API Key 单独保存在 Zotero 登录管理器内。更换地址需重新填写密钥。",
@@ -608,6 +792,7 @@ export class Menus {
         base: base.value,
         temperature: Number(temp.value),
         seconds: Number(seconds.value),
+        ...(effort.value && { reasoningEffort: effort.value as ReasoningEffort }),
       });
     };
     const save = ui.btn(
@@ -676,9 +861,11 @@ export class Menus {
           token.disabled = v;
         }),
       ui.e("div", "pair", ui.field("温度", temp), ui.field("超时（秒）", seconds)),
+      ui.field("思考强度", effort),
+      effortTip,
       info,
       ui.tip(
-        "测试会发送一句 “A small model can help.”，可能产生费用。保存后，新的选区将发送至此服务。",
+        "测试只发送固定例句，不含论文标题。正式翻译会附上论文标题（如有）帮助理解术语。两者都可能产生费用。",
       ),
       ui.e("div", "actions", drop, test, save),
     );

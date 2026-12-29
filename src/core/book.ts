@@ -8,6 +8,8 @@ import {
   type Preferences,
   type Provider,
   type Term,
+  type Target,
+  sourceOf,
   Notice,
   message,
 } from "./model.ts";
@@ -33,7 +35,14 @@ export function updatedComment(current: string, written: string, next: string) {
   if (current.startsWith(written + "\n")) return next + current.slice(written.length);
   return null;
 }
-export type Change = { focus?: string; note?: string; changed?: string };
+export type Change = {
+  focus?: string;
+  selection?: string[];
+  withinSelection?: boolean;
+  origin?: string;
+  note?: string;
+  changed?: string;
+};
 interface Options {
   key: string;
   paper: Paper;
@@ -44,6 +53,7 @@ interface Options {
   queue: Queue;
   allowNotes: () => boolean;
   uid: () => string;
+  title?: () => string | undefined;
 }
 export class Book {
   paper: Paper;
@@ -51,6 +61,7 @@ export class Book {
   listeners = new Set<(change: Change) => void>();
   pending = new Map<string, { work: Promise<void>; termsKey: string }>();
   errors = new Map<string, string>();
+  private failedBatches = new Map<string, string[]>();
   busyNotes = new Set<string>();
   // Keep unfilled links in this session only. A later successful retry can fill
   // the originally requested annotation if its comment is *still* empty.
@@ -80,7 +91,7 @@ export class Book {
       .then(async () => {
         const snapshot: Paper = {
           ...this.paper,
-          lines: this.paper.lines.filter((l) => l.translation),
+          lines: this.paper.lines.filter((l) => l.translation || l.sourceOverride),
         };
         // Detach the snapshot from edits made while an asynchronous write is in progress.
         await store.save(key, JSON.parse(JSON.stringify(snapshot)));
@@ -102,6 +113,7 @@ export class Book {
     this.alive = false;
     this.listeners.clear();
     this.pending.clear();
+    this.failedBatches.clear();
     this.waitingNotes.clear();
     await this.notesTail;
     await this.flush();
@@ -112,8 +124,12 @@ export class Book {
   isSaved(id: string) {
     return this.paper.links.some((l) => l.ids.includes(id));
   }
+  private rules(text: string, target: Target = "zh-CN") {
+    // The glossary maps English sources to Chinese terms, not the reverse.
+    return target === "en" ? [] : matched(text, this.paper.terms);
+  }
   stale(l: Line) {
-    return !l.edited && l.termsKey !== fingerprint(matched(l.text, this.paper.terms));
+    return !l.edited && l.termsKey !== fingerprint(this.rules(sourceOf(l), l.target));
   }
   get affected() {
     return this.paper.lines.filter((l) => this.stale(l));
@@ -125,20 +141,39 @@ export class Book {
     this.publish();
     void this.persist();
   }
-  remember(id: string) {
-    if (this.paper.lastId === id || !this.line(id)) return;
+  remember(id: string, selection = [id]) {
+    if (!this.line(id)) return;
+    const last = this.paper.lastSelection;
+    if (
+      this.paper.lastId === id &&
+      last?.length === selection.length &&
+      last.every((v, i) => v === selection[i])
+    )
+      return;
     this.paper.lastId = id;
+    this.paper.lastSelection = [...selection];
     void this.persist();
   }
-  find(p: Passage, subselection = true) {
+  lastSelection() {
+    const { lastSelection, lastId, lines } = this.paper;
+    if (Array.isArray(lastSelection)) return lastSelection.filter((id) => this.line(id));
+    // Old caches knew only the last focused sentence.
+    const id = lastId && this.line(lastId) ? lastId : lines.at(-1)?.id;
+    return id ? [id] : [];
+  }
+  find(p: Passage, subselection = true, target = this.options.settings().target) {
     const key = anchor(p);
     const page = p.position.pageIndex;
+    const sameTarget = (l: Line) => (l.target ?? "zh-CN") === target;
     return (
-      this.paper.lines.find((l) => l.position.pageIndex === page && anchor(l) === key) ??
+      this.paper.lines.find(
+        (l) => sameTarget(l) && l.position.pageIndex === page && anchor(l) === key,
+      ) ??
       (subselection
         ? this.paper.lines
             .filter(
               (l) =>
+                sameTarget(l) &&
                 !l.grouped &&
                 (l.position.pageIndex === page ||
                   (l.position.nextPageRects && l.position.pageIndex + 1 === page)) &&
@@ -148,24 +183,56 @@ export class Book {
         : undefined)
     );
   }
+  private withinSelection(p: Passage, ids: readonly string[], target: Target) {
+    // Prefer the displayed sentence over a separately cached phrase. A fallback
+    // group shares one PDF range, so only trust an unambiguous match.
+    const matches = ids
+      .map((id) => this.line(id))
+      .filter(
+        (l): l is Line =>
+          !!l &&
+          (l.target ?? "zh-CN") === target &&
+          (covers(l, p) || (clean(l.text) === clean(p.text) && covers(p, l))),
+      );
+    return matches.length === 1 ? matches[0] : undefined;
+  }
   async select(
     parts: Passage[],
-    options: { allow?: boolean; exact?: boolean; focus?: boolean } = {},
+    options: {
+      allow?: boolean;
+      exact?: boolean;
+      focus?: boolean;
+      origin?: string;
+      context?: readonly string[];
+      appendTo?: readonly string[];
+    } = {},
   ) {
     if (!this.alive) return [];
     const allow = options.allow ?? true;
+    const { target, engine } = this.options.settings();
+    // A Book may be shared by multiple readers with different paragraphs open.
+    const context = options.context ?? (options.origin ? [] : this.lastSelection());
+    const inside =
+      !options.appendTo && options.focus !== false && parts.length === 1 && context.length > 1
+        ? this.withinSelection(parts[0], context, target)
+        : undefined;
     const lines: Line[] = [];
     const needsTranslation = new Set<Line>();
     for (const p of parts) {
-      let l = this.find(p, !options.exact && parts.length === 1);
+      // Manual popup translation still returns exactly the requested text.
+      let l =
+        inside && (!options.exact || clean(inside.text) === clean(p.text))
+          ? inside
+          : this.find(p, !options.exact && parts.length === 1, target);
       if (!l && !allow) continue;
       if (!l) {
         l = {
           ...p,
           id: this.options.uid(),
-          service: this.options.settings().engine,
+          service: engine,
+          target,
           translation: "",
-          termsKey: fingerprint(matched(p.text, this.paper.terms)),
+          termsKey: fingerprint(this.rules(p.text, target)),
         };
         this.paper.lines.push(l);
       }
@@ -173,84 +240,186 @@ export class Book {
       if (
         allow &&
         clean(l.text) === clean(p.text) &&
-        !l.edited &&
-        (!l.translation || this.stale(l))
+        (this.pending.has(l.id) ||
+          (!l.edited && (!l.translation || (l !== inside && this.stale(l)))))
       ) {
         needsTranslation.add(l);
       }
     }
-    if (!lines.length) return [];
+    if (!lines.length || (!allow && lines.length !== parts.length)) return [];
     this.paper.lines.sort(order);
-    const focus = options.focus === false ? undefined : lines[0].id;
-    if (focus) this.remember(focus);
-    this.publish({ focus });
-    await Promise.all([...needsTranslation].map((l) => this.translate(l, false)));
+    const focus = options.focus === false ? undefined : (inside?.id ?? lines[0].id);
+    if (focus) {
+      const previous = options.appendTo?.filter((id) => this.line(id)) ?? [];
+      const selection = inside
+        ? [...context]
+        : [...new Set([...previous, ...lines.map((l) => l.id)])];
+      this.remember(focus, selection);
+      // Announce a new range synchronously. Later completions only update their
+      // own rows and cannot bring an older range back into view.
+      this.publish({ focus, selection, withinSelection: !!inside, origin: options.origin });
+    } else this.publish();
+    if (inside && !options.exact && this.failedBatches.has(inside.id)) return lines;
+    await this.translateSelection(lines, needsTranslation);
     return lines;
   }
+  private async translateSelection(lines: Line[], needs: Set<Line>) {
+    if (!needs.size) return;
+    if (lines.length > 1 && this.options.settings().engine.startsWith("ai:")) {
+      // Send the complete selection once, but never overwrite cached/manual rows.
+      await this.request(lines, needs, false);
+    } else {
+      await Promise.all([...needs].map((l) => this.translate(l, false)));
+    }
+  }
   async translate(l: Line, syncNotes = true) {
-    if (!this.alive || !this.line(l.id)) return;
-    const previous = this.pending.get(l.id);
-    if (previous) return previous.work;
+    await this.request([l], new Set([l]), syncNotes);
+  }
+  private async request(lines: Line[], needs: Set<Line>, syncNotes: boolean) {
+    if (!this.alive) return;
     const { queue, provider, settings } = this.options;
     const { engine: service, profiles } = settings();
-    const terms = matched(l.text, this.paper.terms);
-    const termsKey = fingerprint(terms);
     const profile = profiles.find((p) => p.id === service);
+    const target = lines[0].target ?? "zh-CN";
+    const batch = lines.length > 1;
+    const sources = lines.map(sourceOf);
+    const termsByLine = sources.map((text) => this.rules(text, target));
+    const terms = [...new Set(termsByLine.flat())];
+    const waiting = new Set<Promise<void>>();
+    const jobs: { line: Line; index: number; termsKey: string }[] = [];
+    for (const line of needs) {
+      if (this.line(line.id) !== line) continue;
+      const active = this.pending.get(line.id);
+      if (active) waiting.add(active.work);
+      else {
+        const index = lines.indexOf(line);
+        jobs.push({ line, index, termsKey: fingerprint(termsByLine[index]) });
+        this.failedBatches.delete(line.id);
+        this.errors.delete(line.id);
+      }
+    }
+    if (!jobs.length) {
+      await Promise.all(waiting);
+      return;
+    }
+    const source = sources.join(target === "en" ? "" : " ");
     const cached =
+      !batch &&
       !syncNotes &&
       this.paper.lines.find(
         (other) =>
-          other !== l &&
+          other !== lines[0] &&
           !other.edited &&
           other.translation &&
           !other.warning &&
-          other.text === l.text &&
+          sourceOf(other) === source &&
+          (other.target ?? "zh-CN") === target &&
           other.service === service &&
-          other.termsKey === termsKey,
+          other.termsKey === jobs[0].termsKey,
       );
-    this.errors.delete(l.id);
-    const valid = () =>
+    const valid = (l: Line) =>
       this.alive && this.pending.get(l.id)?.work === work && this.line(l.id) === l;
     const work: Promise<void> = Promise.resolve()
       .then(async () => {
-        if (!valid()) return;
+        const needed = () => jobs.some(({ line }) => valid(line));
+        if (!needed()) return;
         const result = cached
-          ? { translation: cached.translation, warning: undefined }
+          ? { translation: cached.translation }
           : await queue.run(
-              { source: l.text, terms, service, profile },
+              {
+                source,
+                ...(batch && { segments: sources }),
+                terms,
+                service,
+                profile,
+                target,
+                ...(profile && { paperTitle: this.options.title?.() }),
+              },
               provider,
-              () => valid() && (!profile || settings().profiles.includes(profile)),
+              () =>
+                needed() &&
+                (!profile || settings().profiles.includes(profile)) &&
+                lines.every((l, i) => this.line(l.id) === l && sourceOf(l) === sources[i]),
             );
-        if (!valid()) return;
-        Object.assign(l, { ...result, service, termsKey, edited: false, warning: result.warning });
+        const results = batch ? result.parts : [result];
+        if (
+          !results ||
+          results.length !== lines.length ||
+          results.some((r) => !r?.translation?.trim())
+        )
+          throw new Notice("AI 返回的译文不完整，请重试整段。");
+        const updated = jobs.filter(({ line }) => valid(line));
+        if (!updated.length) return;
+        for (const { line, index, termsKey } of updated) {
+          const { translation, warning } = results[index];
+          Object.assign(line, { translation, warning, service, termsKey, edited: false });
+        }
         await this.persist();
-        if (!result.warning && (syncNotes || this.waitingNotes.size))
-          await this.sync(l.id, syncNotes);
+        for (const { line } of updated) {
+          if (valid(line) && !line.warning && (syncNotes || this.waitingNotes.size))
+            await this.sync(line.id, syncNotes);
+        }
       })
       .catch((e) => {
-        if (valid()) this.errors.set(l.id, message(e));
+        const ids = lines.map((l) => l.id);
+        for (const { line } of jobs)
+          if (valid(line)) {
+            this.errors.set(line.id, message(e));
+            if (batch) this.failedBatches.set(line.id, ids);
+          }
       })
       .finally(() => {
-        if (this.pending.get(l.id)?.work === work) {
-          this.pending.delete(l.id);
-          this.publish({ changed: l.id });
-        }
+        for (const { line } of jobs)
+          if (this.pending.get(line.id)?.work === work) this.pending.delete(line.id);
+        this.publish(batch ? {} : { changed: lines[0].id });
       });
-    this.pending.set(l.id, { work, termsKey });
-    this.publish({ changed: l.id });
-    return work;
+    for (const { line, termsKey } of jobs) this.pending.set(line.id, { work, termsKey });
+    this.publish(batch ? {} : { changed: lines[0].id });
+    await Promise.all([work, ...waiting]);
   }
-  async edit(l: Line, translation: string) {
-    if (!translation.trim() || translation.length > 32000)
-      throw new Notice("译文不能为空或超过 32,000 字符。");
-    if (!this.line(l.id)) throw new Notice("这条译文已移除。");
+  async retry(l: Line) {
+    const ids = this.failedBatches.get(l.id);
+    if (!ids) return this.translate(l);
+    const lines = ids.map((id) => this.line(id)).filter((line): line is Line => !!line);
+    const failed = new Set(
+      lines.filter((row) => this.failedBatches.get(row.id) === ids && !row.edited),
+    );
+    if (failed.size) await this.translateSelection(lines, failed);
+  }
+  private updateSource(l: Line, text: string) {
+    if (this.line(l.id) !== l) throw new Notice("这条译文已移除。");
+    const source = clean(text);
+    if (!source || source.length > 12000) throw new Notice("原文不能为空或超过 12,000 个字符。");
+    if (source === sourceOf(l)) return;
     this.pending.delete(l.id);
     this.errors.delete(l.id);
+    this.failedBatches.delete(l.id);
+    l.sourceOverride = source === l.text ? undefined : source;
+    if (l.translation) l.warning = "原文已修改，当前仍为旧译文。";
+  }
+  async retranslate(l: Line, text: string) {
+    this.updateSource(l, text);
+    void this.persist();
+    await this.translate(l);
+  }
+  async edit(l: Line, translation: string, text = sourceOf(l)) {
+    if (!translation.trim() || translation.length > 32000)
+      throw new Notice("译文不能为空或超过 32,000 字符。");
+    const sourceOnly = clean(text) !== sourceOf(l) && translation.trim() === l.translation;
+    this.updateSource(l, text);
+    if (sourceOnly) {
+      this.publish({ changed: l.id });
+      await this.persist();
+      return;
+    }
+    this.pending.delete(l.id);
+    this.errors.delete(l.id);
+    this.failedBatches.delete(l.id);
     Object.assign(l, {
       translation: translation.trim(),
       edited: true,
       warning: undefined,
-      termsKey: fingerprint(matched(l.text, this.paper.terms)),
+      termsKey: fingerprint(this.rules(sourceOf(l), l.target)),
     });
     this.publish({ changed: l.id });
     await this.persist();
@@ -271,7 +440,7 @@ export class Book {
     this.paper.terms = rules;
     for (const [id, job] of this.pending) {
       const l = this.line(id);
-      if (l && job.termsKey !== fingerprint(matched(l.text, rules))) {
+      if (l && job.termsKey !== fingerprint(this.rules(sourceOf(l), l.target))) {
         this.pending.delete(id);
         if (!l.translation) this.errors.set(id, "术语规则已修改，请按新规则重试。");
       }
@@ -281,7 +450,18 @@ export class Book {
   }
   async refreshTerms() {
     // User-requested glossary changes only update local, unedited translations.
-    await Promise.all(this.affected.map((l) => this.translate(l, false)));
+    const groups: Line[][] = [];
+    let size = 0;
+    for (const l of this.affected) {
+      const n = sourceOf(l).length + 1;
+      if (!groups.length || groups.at(-1)!.length >= 40 || size + n > 12000) {
+        groups.push([]);
+        size = 0;
+      }
+      groups.at(-1)!.push(l);
+      size += n;
+    }
+    await Promise.all(groups.map((group) => this.translateSelection(group, new Set(group))));
   }
   private withNotes<T>(fn: () => Promise<T>) {
     const result = this.notesTail.then(fn);
@@ -377,7 +557,10 @@ export class Book {
       if (link.ids.some(match)) this.waitingNotes.delete(key);
     for (const key of this.pending.keys()) if (match(key)) this.pending.delete(key);
     for (const key of this.errors.keys()) if (match(key)) this.errors.delete(key);
-    if (this.paper.lastId && match(this.paper.lastId)) delete this.paper.lastId;
+    for (const key of this.failedBatches.keys()) if (match(key)) this.failedBatches.delete(key);
+    this.paper.lastSelection = this.lastSelection().filter((v) => !match(v));
+    if (this.paper.lastId && match(this.paper.lastId))
+      this.paper.lastId = this.paper.lastSelection[0];
     this.publish();
     await this.persist();
   }

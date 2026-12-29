@@ -7,6 +7,7 @@ const paths = {
   next: "m9 5 7 7-7 7",
   down: "m6 9 6 6 6-6",
   copy: "M9 9h11v12H9zM15 5V3H4v12h1",
+  history: "M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3.5 2",
   save: "M6 4q0-1 1-1h10q1 0 1 1v17l-6-4-6 4z",
   edit: "M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1z M14 6l4 4",
   retry: "M20 5v6h-6M4 19v-6h6M19 10a7.5 7.5 0 0 0-13-3M5 14a7.5 7.5 0 0 0 13 3",
@@ -93,6 +94,23 @@ export class UI {
   }
   field(title: string, input: HTMLElement) {
     return this.e("label", "field-label", title, input);
+  }
+  select<T extends string>(
+    title: string,
+    options: Record<T, string>,
+    value: T,
+    change?: (v: T) => void,
+  ) {
+    const select = this.e("select", "field");
+    select.setAttribute("aria-label", title);
+    for (const k of Object.keys(options) as T[]) {
+      const option = this.e("option", "", options[k]);
+      option.value = k;
+      select.append(option);
+    }
+    select.value = value;
+    if (change) select.addEventListener("change", () => change(select.value as T));
+    return select;
   }
   toggle(title: string, value: boolean, change: (v: boolean) => void) {
     const input = this.e("input", "switch");

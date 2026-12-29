@@ -4,11 +4,23 @@ import { Queue } from "../core/services.ts";
 import { clean, anchor } from "../core/text.ts";
 import { Panel } from "../ui/panel.ts";
 import { UI } from "../ui/kit.ts";
+import { englishPopup, TranslationPopup } from "../ui/popup.ts";
+import { pairOf } from "../ui/copy.ts";
 import type { Reader, ReaderEvent, ReaderHandler, ZItem, Extra } from "./api.d.ts";
 import { Cache, readSettings, writeSettings } from "./storage.ts";
 import { ZoteroNotes, fromAnnotation, usable } from "./annotations.ts";
-import { selection, passages, Preview, Dock, currentView, toolbarButton } from "./reader.ts";
+import {
+  selection,
+  selectionBounds,
+  selectedPassage,
+  passages,
+  Preview,
+  Dock,
+  currentView,
+  toolbarButton,
+} from "./reader.ts";
 import { Translator, flags } from "./translators.ts";
+import { paperTitle } from "./title.ts";
 
 interface Mounted {
   panel: Panel;
@@ -53,7 +65,16 @@ export class Runtime {
   private pins = new Set(readPins());
   private disposed = false;
   private selections = new WeakSet<object>();
-  private last = new Map<string, { key: string; time: number }>();
+  private keys = new Map<
+    string,
+    {
+      windows: Set<Window>;
+      handle: (e: KeyboardEvent) => void;
+      popup?: TranslationPopup;
+      remove: () => void;
+    }
+  >();
+  private last = new WeakMap<Reader, { key: string; time: number; before?: readonly string[] }>();
   private active = (r: Reader) => this.panels.has(r._instanceID);
   private configure = (patch: Partial<Preferences>) => {
     const next = { ...this.settings, ...patch };
@@ -89,7 +110,33 @@ export class Runtime {
         label: this.active(reader) ? "收起微光" : "微光 · 双语精读",
         onCommand: () => this.toggle(reader),
       });
-      const word = clean(currentView(reader)?._iframeWindow?.getSelection()?.toString() ?? "");
+      const selected = selectedPassage(reader);
+      if (selected) {
+        const last = this.last.get(reader);
+        const context = this.panels.get(reader._instanceID)?.panel.context;
+        const before = last?.key === anchor(selected) ? last.before : context;
+        if (!before || before.length)
+          append({
+            label: "拼接在上次之后",
+            onCommand: () =>
+              this.run(reader, async (m) => {
+                const previous = before ?? m.panel.context;
+                if (!previous.some((id) => m.book.line(id))) {
+                  m.panel.toast("请先翻译一段，再选择要拼接的文字。");
+                  return;
+                }
+                if (m.panel.menus.open) m.panel.menus.hide();
+                await m.book.select(passages(reader, selected), {
+                  origin: reader._instanceID,
+                  exact: true,
+                  appendTo: previous,
+                });
+              }),
+          });
+      }
+      const word =
+        selected?.text ??
+        clean(currentView(reader)?._iframeWindow?.getSelection()?.toString() ?? "");
       if (word && word.length <= 120)
         append({
           label: "设置本篇术语",
@@ -102,6 +149,10 @@ export class Runtime {
           // Don't block a Zotero transaction waiting for translation or another saveTx.
           if (this.disposed) return;
           if (type === "tab" && event === "close") {
+            for (const reader of Zotero.Reader._readers ?? []) {
+              if (reader.tabID && ids.includes(reader.tabID))
+                this.keys.get(reader._instanceID)?.remove();
+            }
             for (const m of this.panels.values())
               if (m.reader.tabID && ids.includes(m.reader.tabID))
                 void this.unmount(m.reader, false);
@@ -183,35 +234,124 @@ export class Runtime {
     const m = this.panels.get(reader._instanceID);
     const automatic = m && this.settings.autoSelect && !flags().auto;
     const u = new UI(doc, (e) => this.problem(reader, message(e)));
-    const buttons = u.e("div", "lume-popup");
-    buttons.style.cssText = "display:flex;justify-content:center;gap:4px;padding:3px 0";
-    const make = (name: string, fn: () => unknown) => {
-      const btn = u.btn(name, fn);
-      btn.style.cssText =
-        "display:inline-flex;align-items:center;justify-content:center;gap:3px;cursor:pointer;padding:4px 8px;border:0;border-radius:6px;font:500 12px system-ui;background:light-dark(#e6f3ec,#29473f);color:light-dark(#245c4f,#bef1df);height:auto;width:auto";
-      buttons.append(btn);
-    };
-    if (!automatic) make("微光翻译", () => this.run(reader, (m) => this.translate(m, p)));
-    if (
+    const short =
       p.text.length <= 100 &&
       p.text.split(/\s+/).length <= 9 &&
-      !/[?!。！？]|[a-z]{3,}\.$/i.test(p.text)
-    )
-      make("设为术语", () => this.run(reader, (m) => m.panel.menus.termForm(p.text)));
-    if (buttons.childNodes.length) append(buttons);
-    if (!m || this.selections.has(a)) return;
+      !/[?!。！？]|[a-z]{3,}\.$/i.test(p.text);
+    const popup: TranslationPopup = new TranslationPopup(u, {
+      source: p.text,
+      english: englishPopup(
+        this.settings.popupLanguage,
+        Zotero.locale ?? doc.defaultView?.navigator.language,
+      ),
+      copy,
+      bounds: () => selectionBounds(reader, p),
+      translate: () => this.inline(reader, p, popup),
+      translatedTerm: (word, source) =>
+        this.run(reader, (m) => m.panel.menus.translatedTerm(word, source)),
+      term: short ? () => this.run(reader, (m) => m.panel.menus.termForm(p.text)) : undefined,
+    });
+    append(popup.el);
+    this.bindKeys(reader, popup);
+    if (this.selections.has(a)) return;
     this.selections.add(a);
-    const last = this.last.get(reader._instanceID),
+    const last = this.last.get(reader),
       key = anchor(p);
     if (last && last.key === key && Date.now() - last.time < 500) return;
-    this.last.set(reader._instanceID, { key, time: Date.now() });
-    void this.translate(m, p, !!automatic);
+    this.last.set(reader, {
+      key,
+      time: Date.now(),
+      before: last?.key === key ? last.before : m?.panel.context,
+    });
+    if (m) void this.translate(m, p, !!automatic);
   }
+  // A popup can translate without mounting, resizing or pinning a dock.
+  // A separate lease lets a pending popup share the same cache and queue as
+  // the sidebar, including when the sidebar is toggled mid-request.
+  private async inline(r: Reader, p: Passage, popup: TranslationPopup) {
+    const item = Zotero.Items.get(r.itemID);
+    if (!item?.isPDFAttachment()) throw new Notice("无法读取 PDF 附件。");
+    const parts = passages(r, p);
+    const book = await this.acquire(item);
+    try {
+      if (this.disposed || r._isUninitialized || !popup.el.isConnected)
+        throw new Notice("选区已关闭。");
+      const last = this.last.get(r);
+      if (last?.key === anchor(p)) last.before ??= book.lastSelection();
+      const lines = await book.select(parts, {
+        exact: true,
+        origin: r._instanceID,
+        context: this.panels.get(r._instanceID)?.panel.context,
+      });
+      const error = lines.map((l) => book.errors.get(l.id)).find(Boolean);
+      const { translation } = pairOf(lines);
+      if (!translation || lines.some((l) => book.line(l.id) !== l))
+        throw new Notice(error || "译文暂不可用，请重试。");
+      const warnings = lines.map((l) => l.warning).filter(Boolean);
+      if (error) warnings.unshift(error + " 已保留上次译文。");
+      return {
+        translation,
+        warning: warnings.join(" "),
+        pairs: lines[0].target === "en" ? undefined : lines.map((l) => pairOf([l])),
+      };
+    } finally {
+      await this.release(book);
+    }
+  }
+
+  private bindKeys(r: Reader, popup?: TranslationPopup) {
+    const id = r._instanceID;
+    if (!this.keys.has(id)) {
+      const windows = new Set<Window>();
+      const content = r._iframeWindow;
+      const handle = (e: KeyboardEvent) => {
+        const current = this.keys.get(id)?.popup;
+        const panel = this.panels.get(id)?.panel;
+        if (current?.el.isConnected && (current.expanded || current.source !== panel?.source)) {
+          current.handleKey(e);
+        } else panel?.handleKey(e);
+      };
+      const remove = () => {
+        this.keys.delete(id);
+        for (const w of windows) {
+          try {
+            w.removeEventListener("keydown", handle, true);
+          } catch {
+            /* closed view */
+          }
+        }
+        windows.clear();
+        try {
+          content.removeEventListener("unload", remove);
+        } catch {
+          /* closed reader */
+        }
+      };
+      this.keys.set(id, { windows, handle, remove });
+      content.addEventListener("unload", remove, { once: true });
+    }
+    const keys = this.keys.get(id)!;
+    if (popup) keys.popup = popup;
+    for (const win of [
+      r._iframeWindow,
+      r._internalReader?._primaryView?._iframeWindow,
+      r._internalReader?._secondaryView?._iframeWindow,
+    ]) {
+      if (!win || keys.windows.has(win)) continue;
+      keys.windows.add(win);
+      win.addEventListener("keydown", keys.handle, true);
+    }
+  }
+
   private async translate(m: Mounted, p: Passage, allow = true) {
     try {
-      if (m.panel.menus.open && !m.panel.root.activeElement?.matches("input,textarea"))
+      if (m.panel.menus.open && !m.panel.root.activeElement?.matches("input,textarea,select"))
         m.panel.menus.hide();
-      await m.book.select(passages(m.reader, p), { allow });
+      await m.book.select(passages(m.reader, p), {
+        allow,
+        origin: m.reader._instanceID,
+        context: m.panel.context,
+      });
     } catch (e) {
       m.panel.toast(message(e));
     }
@@ -269,6 +409,7 @@ export class Runtime {
   private async acquire(item: ZItem) {
     const key = keyOf(item);
     await this.releasing.get(key);
+    if (this.disposed) throw new Notice("微光已关闭。");
     let lease = this.books.get(key);
     if (!lease) {
       const book = this.store.load(key).then((paper) => {
@@ -283,8 +424,12 @@ export class Runtime {
           store: this.store,
           settings: () => this.settings,
           queue: this.queue,
+          title: () => paperTitle(item),
           notes: new ZoteroNotes(item),
-          provider: (r) => this.translator.translate(r),
+          provider: (r) => {
+            if (this.disposed) throw new Notice("微光已关闭。");
+            return this.translator.translate(r);
+          },
           allowNotes: () => !flags().comment,
         });
       });
@@ -338,6 +483,7 @@ export class Runtime {
         dock.mount,
         {
           book,
+          readerId: r._instanceID,
           flags,
           uid,
           settings: () => this.settings,
@@ -375,6 +521,7 @@ export class Runtime {
         },
         (width, commit) => dock!.resize(width, commit),
       );
+      this.bindKeys(r);
       const unload = () => void this.unmount(r, false);
       const clear = () => panel.clearFocus();
       const content = r._iframeWindow;
@@ -404,7 +551,7 @@ export class Runtime {
     const m = this.panels.get(r._instanceID);
     if (!m) return;
     this.panels.delete(r._instanceID);
-    this.last.delete(r._instanceID);
+    this.last.delete(r);
     if (explicit) this.pin(m.book.options.key, false);
     m.remove();
     m.panel.dispose();
@@ -418,8 +565,14 @@ export class Runtime {
     for (const id of this.observers) Zotero.Prefs.unregisterObserver(id);
     if (this.notifier) Zotero.Notifier.unregisterObserver(this.notifier);
     this.translator.stop();
+    for (const keys of this.keys.values()) keys.remove();
     await Promise.allSettled(this.opening.values());
     await Promise.all([...this.panels.values()].map((m) => this.unmount(m.reader, false)));
+    // A popup-only request may still be awaiting an uncancellable external
+    // provider. Invalidate its book now so it cannot reopen storage on return.
+    const outstanding = [...this.books.values()];
+    this.books.clear();
+    await Promise.allSettled(outstanding.map(({ book }) => book.then((b) => b.close())));
     await Promise.allSettled(this.releasing.values());
     for (const r of Zotero.Reader._readers ?? []) {
       try {

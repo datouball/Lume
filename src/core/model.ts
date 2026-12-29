@@ -24,6 +24,18 @@ export const names: Record<FreeService, string> = {
 };
 export const LUME_ID = "lume-reader@lume.local";
 
+export type Target = "zh-CN" | "en";
+export type PopupLanguage = "auto" | "zh" | "en";
+export const efforts = {
+  none: "关闭",
+  minimal: "最低",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "极高",
+  max: "最高",
+} as const;
+export type ReasoningEffort = keyof typeof efforts;
 export interface Profile {
   id: `ai:${string}`;
   name: string;
@@ -31,6 +43,7 @@ export interface Profile {
   model: string;
   temperature: number;
   seconds: number;
+  reasoningEffort?: ReasoningEffort;
 }
 export type Theme = "paper" | "white" | "night";
 export type Face = "serif" | "sans" | "kai";
@@ -44,6 +57,8 @@ export interface Preferences {
   profiles: Profile[];
   autoComment: boolean;
   autoSelect: boolean;
+  popupLanguage: PopupLanguage;
+  target: Target;
 }
 export function defaults(): Preferences {
   return {
@@ -56,6 +71,8 @@ export function defaults(): Preferences {
     profiles: [],
     autoComment: true,
     autoSelect: true,
+    popupLanguage: "auto",
+    target: "zh-CN",
   };
 }
 export function serviceName(settings: Preferences, id: ServiceID = settings.engine): string {
@@ -70,17 +87,23 @@ export interface Term {
   keep: boolean;
 }
 export interface Result {
+  parts?: Result[];
   translation: string;
   warning?: string;
 }
 export interface Line extends Passage {
   id: string;
+  // v1 entries without a language were always English to Chinese.
+  target?: Target;
   translation: string;
   service: ServiceID;
   termsKey: string;
+  // text stays tied to the PDF and native annotations, even after cleanup.
+  sourceOverride?: string;
   edited?: boolean;
   warning?: string;
 }
+export const sourceOf = (line: Line) => line.sourceOverride ?? line.text;
 export interface Link {
   key: string;
   ids: string[];
@@ -94,12 +117,16 @@ export interface Paper {
   terms: Term[];
   links: Link[];
   lastId?: string;
+  lastSelection?: string[];
 }
 export function blank(): Paper {
   return { version: 1, lines: [], terms: [], links: [] };
 }
 export interface Request {
+  segments?: string[];
   source: string;
+  target?: Target;
+  paperTitle?: string;
   terms: Term[];
   service: ServiceID;
   profile?: Profile;

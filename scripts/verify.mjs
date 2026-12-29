@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { Script } from "node:vm";
 import { strFromU8, unzipSync } from "fflate";
 
@@ -9,6 +9,7 @@ const pkg = await json("package.json");
 const lock = await json("package-lock.json");
 const template = await json("addon/manifest.json");
 assert.equal(pkg.version, template.version);
+assert.equal(pkg.version, lock.version);
 assert.equal(pkg.version, lock.packages[""].version);
 assert.deepEqual(pkg.devDependencies, lock.packages[""].devDependencies);
 assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
@@ -26,35 +27,35 @@ assert.deepEqual(Object.keys(files).sort(), ["bootstrap.js", "icon.svg", "manife
 assert.ok(Buffer.from(files["icon.svg"]).equals(await readFile("addon/icon.svg")));
 const manifest = JSON.parse(strFromU8(files["manifest.json"]));
 const app = manifest.applications.zotero;
-const repo = process.env.LUME_RELEASE_REPO;
-if (repo) {
-  const home = "https://github.com/" + repo;
-  template.homepage_url = home;
-  template.applications.zotero.update_url = home + "/releases/latest/download/updates.json";
-  const metadata = await json("dist/updates.json");
-  assert.deepEqual(metadata, {
-    addons: {
-      [app.id]: {
-        updates: [
-          {
-            version: pkg.version,
-            update_link: home + "/releases/download/v" + pkg.version + "/" + name,
-            update_hash: "sha256:" + hash,
-            applications: {
-              zotero: {
-                strict_min_version: app.strict_min_version,
-                strict_max_version: app.strict_max_version,
-              },
+const repo = process.env.LUME_RELEASE_REPO ?? "datouball/Lume";
+assert.equal(template.homepage_url, "https://github.com/datouball/Lume");
+assert.equal(
+  template.applications.zotero.update_url,
+  template.homepage_url + "/releases/latest/download/updates.json",
+);
+const home = "https://github.com/" + repo;
+template.homepage_url = home;
+template.applications.zotero.update_url = home + "/releases/latest/download/updates.json";
+const metadata = await json("dist/updates.json");
+assert.deepEqual(metadata, {
+  addons: {
+    [app.id]: {
+      updates: [
+        {
+          version: pkg.version,
+          update_link: home + "/releases/download/v" + pkg.version + "/" + name,
+          update_hash: "sha256:" + hash,
+          applications: {
+            zotero: {
+              strict_min_version: app.strict_min_version,
+              strict_max_version: app.strict_max_version,
             },
           },
-        ],
-      },
+        },
+      ],
     },
-  });
-} else {
-  assert.equal((await readdir("dist")).includes("updates.json"), false);
-  assert.equal(new URL(app.update_url).hostname, "lume.invalid");
-}
+  },
+});
 assert.deepEqual(manifest, template);
 const js = strFromU8(files["bootstrap.js"]);
 new Script(js, { filename: "bootstrap.js" });
@@ -112,7 +113,5 @@ console.log(
     name +
     " (" +
     binary.length +
-    " bytes), SHA-256, " +
-    (repo ? "release metadata" : "local manifest") +
-    ", offline demo and starter ZIP.",
+    " bytes), SHA-256, release metadata, offline demo and starter ZIP.",
 );

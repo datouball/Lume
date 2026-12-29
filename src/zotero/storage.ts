@@ -35,6 +35,9 @@ export function readSettings(): Preferences {
       // A missing service is never permission to send the selection elsewhere.
       autoComment: knownEngine && p.autoComment === true,
       autoSelect: knownEngine && p.autoSelect === true,
+      popupLanguage:
+        p.popupLanguage === "en" || p.popupLanguage === "zh" ? p.popupLanguage : "auto",
+      target: p.target === "en" ? "en" : "zh-CN",
     };
   } catch {
     return { ...defaultsOnly, autoSelect: false, autoComment: false };

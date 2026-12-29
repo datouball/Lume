@@ -1,5 +1,5 @@
 import type { Bridge } from "../core/services.ts";
-import type { Position } from "../core/model.ts";
+import type { Position, Rect } from "../core/model.ts";
 import type { Pages } from "../core/text.ts";
 
 export interface ZItem {
@@ -7,6 +7,8 @@ export interface ZItem {
   key: string;
   libraryID: number;
   parentID: number;
+  getField(field: string): string | number | false;
+  attachmentFilename?: string;
   deleted?: boolean;
   isAnnotation(): boolean;
   isEditable(): boolean;
@@ -23,6 +25,9 @@ export interface ZItem {
 }
 export interface ReaderView {
   _pdfPages: Pages;
+  _selectionRanges?: (PopupData & { collapsed?: boolean })[];
+  _iframe?: HTMLElement;
+  getClientRectForPopup?(position: Position): Rect;
   _highlightedPosition?: Position | null;
   _render?(): void;
   _iframeWindow?: Window;
@@ -78,6 +83,7 @@ declare global {
     initializationPromise: Promise<void>;
     uiReadyPromise: Promise<void>;
     version: string;
+    locale?: string;
     Profile: { dir: string };
     getMainWindow(): Window & typeof globalThis;
     debug(s: string): void;

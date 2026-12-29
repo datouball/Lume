@@ -1,0 +1,60 @@
+.lume-copy {
+  display: flex;
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--muted, var(--fill-secondary, #676767));
+  font:
+    12px/1.4 system-ui,
+    sans-serif;
+  user-select: none;
+}
+.lume-copy > svg {
+  flex: none;
+  margin-inline-end: 3px;
+}
+.lume-copy .lume-copy-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: auto;
+  min-width: 0;
+  width: auto;
+  padding: 4px 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  border: 0;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.lume-copy .lume-copy-action:hover:not(:disabled) {
+  background: var(--wash, var(--fill-quinary, #80808020));
+  color: var(--accent, var(--fill-primary, #236556));
+}
+.lume-copy .lume-copy-action:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.lume-copy kbd {
+  display: none;
+  font:
+    11px/1.4 system-ui,
+    sans-serif;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+.lume-copy .lume-copied:not([hidden]) {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--page, var(--material-popover, Canvas));
+  color: var(--accent, var(--fill-primary, CanvasText));
+  border-radius: 5px;
+  pointer-events: none;
+}

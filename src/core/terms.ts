@@ -1,5 +1,6 @@
 import { Notice, type Term } from "./model.ts";
 import { clean } from "./text.ts";
+import { mathSpans } from "./math.ts";
 
 export function term(source: string, translation: string, keep: boolean): Term {
   const s = clean(source);
@@ -17,11 +18,17 @@ const word = (s: string) => /[\p{Script=Latin}\p{N}_]/u.test(s);
 
 type Hit = { start: number; end: number; target: string; rule?: Term };
 function literals(text: string): Hit[] {
-  return [
-    ...text.matchAll(
-      /\$\$[^$\n]{1,600}\$\$|\$[^$\n]{1,300}\$|\\\(.{1,300}?\\\)|\\\[.{1,600}?\\\]|\[\d+(?:[–,\s-]+\d+)*\]/gu,
-    ),
-  ].map((m) => ({ start: m.index!, end: m.index! + m[0].length, target: m[0] }));
+  const hits = mathSpans(text).map(({ start, end }) => ({
+    start,
+    end,
+    target: text.slice(start, end),
+  }));
+  for (const m of text.matchAll(/\[\d+(?:[–,\s-]+\d+)*\]/gu)) {
+    const start = m.index,
+      end = start + m[0].length;
+    if (!hits.some((h) => h.start < end && h.end > start)) hits.push({ start, end, target: m[0] });
+  }
+  return hits;
 }
 export function locateTerms(text: string, terms: Term[]): Hit[] {
   const candidates: Hit[] = [];
@@ -53,8 +60,10 @@ export function matched(text: string, terms: Term[]) {
 export function fingerprint(terms: Term[]) {
   return JSON.stringify(terms.map(({ source, target, keep }) => [identity(source), target, keep]));
 }
-export function protect(source: string, terms: Term[]) {
-  const hits = [...literals(source), ...locateTerms(source, terms)];
+export function protect(source: string, terms: Term[], mode: "all" | "keep" = "all") {
+  const termsFound = locateTerms(source, terms);
+  const hits =
+    mode === "keep" ? termsFound.filter((h) => h.rule?.keep) : [...literals(source), ...termsFound];
   hits.sort((a, b) => a.start - b.start);
   let prefix = "ZXQLM";
   while (source.toUpperCase().includes(prefix)) prefix += "Z";
@@ -67,6 +76,7 @@ export function protect(source: string, terms: Term[]) {
   masked += source.slice(cursor);
   return {
     masked,
+    markers: hits.map((hit, i) => [prefix + i + "MQXZ", hit.target]),
     restore(output: string): string {
       if (!hits.length) return output;
       const seen = new Set<number>();

@@ -67,16 +67,41 @@ await writeFile(
     .map(([k, v]) => `user_pref(${JSON.stringify(k)}, ${JSON.stringify(v)});`)
     .join("\n"),
 );
+const updateJSON = await readFile("dist/updates.json", "utf8");
 const aiCalls = [];
 const server = createServer(async (req, res) => {
+  if (req.url === "/updates.json" && req.method === "GET") {
+    res.setHeader("content-type", "application/json");
+    res.end(updateJSON);
+    return;
+  }
   let raw = "";
   for await (const chunk of req) raw += chunk.toString();
   const sent = JSON.parse(raw);
   aiCalls.push({ url: req.url, authorized: req.headers.authorization === "Bearer dummy-qa", sent });
   res.setHeader("content-type", "application/json");
+  if (aiCalls.length === 3) {
+    res.statusCode = 400;
+    res.end(JSON.stringify({ error: "simulated unsupported parameter" }));
+    return;
+  }
+  const content =
+    aiCalls.length === 5
+      ? JSON.stringify({
+          translations: [
+            { id: 3, text: "第三句。" },
+            { id: 1, text: "第一句。" },
+            { id: 2, text: "第二句。" },
+          ],
+        })
+      : aiCalls.length === 6
+        ? "清理后的译文。"
+        : aiCalls.length === 4
+          ? "Use \\(x_i\\) and $$y^2$$."
+          : "测试服务已收到选中的句子。";
   res.end(
     JSON.stringify({
-      choices: [{ message: { content: "测试服务已收到选中的句子。" }, finish_reason: "stop" }],
+      choices: [{ message: { content }, finish_reason: "stop" }],
     }),
   );
 });
@@ -89,6 +114,7 @@ const addonID = manifest.applications.zotero.id;
 const installFile = hot ? join(root, "Lume.xpi") : join(extensions, addonID + ".xpi");
 const cfg = {
   profile,
+  paperTitle: "When to Switch Models: A Controlled Reading Example",
   data,
   root,
   sample,
@@ -97,6 +123,7 @@ const cfg = {
   bridge,
   hot,
   addonID,
+  update: JSON.parse(updateJSON).addons[addonID].updates[0],
   installFile,
   local: "http://127.0.0.1:" + server.address().port + "/v1",
 };
@@ -177,16 +204,47 @@ try {
   }
   await launch();
   await launch("restart");
-  assert.equal(aiCalls.length, 2, "expected one connection test and one translation");
+  assert.equal(
+    aiCalls.length,
+    6,
+    "expected connection test, translation, failure, retry, paragraph and source cleanup",
+  );
   for (const c of aiCalls) {
     assert.equal(c.url, "/v1/chat/completions");
     assert.equal(c.authorized, true);
     assert.equal(c.sent.messages.length, 2);
     assert.equal(c.sent.model, "qa-model");
+    assert.equal(c.sent.reasoning_effort, "high");
+    assert.equal(Object.hasOwn(c.sent, "temperature"), false);
   }
   assert.equal(aiCalls[0].sent.messages[1].content, "A small model can help.");
-  assert.equal(aiCalls[1].sent.messages[1].content, phrases[2][0]);
-  console.log("Loopback AI requests verified. No live provider used.");
+  assert.ok(!JSON.stringify(aiCalls[0].sent).includes(cfg.paperTitle));
+  assert.deepEqual(JSON.parse(aiCalls[1].sent.messages[1].content), {
+    source: phrases[2][0],
+    paperTitle: cfg.paperTitle,
+  });
+  assert.match(aiCalls[1].sent.messages[0].content, /译为简体中文/);
+  assert.deepEqual(JSON.parse(aiCalls[4].sent.messages[1].content), {
+    source: phrases
+      .slice(9, 12)
+      .map(([source], i) => "⟦" + (i + 1) + "⟧" + source)
+      .join(" "),
+    paperTitle: cfg.paperTitle,
+  });
+  assert.deepEqual(JSON.parse(aiCalls[5].sent.messages[1].content), {
+    source: "A fair comparison starts here.",
+    paperTitle: cfg.paperTitle,
+  });
+  for (const c of aiCalls.slice(2, 4)) {
+    assert.match(c.sent.messages[0].content, /译为英文/);
+    assert.deepEqual(JSON.parse(c.sent.messages[1].content), {
+      source: phrases[5][0],
+      paperTitle: cfg.paperTitle,
+    });
+  }
+  console.log(
+    "Loopback AI verified: title, high effort, directions, manual retry and no title on connection test. No live provider used.",
+  );
 } finally {
   server.close();
   await rm(root, { recursive: true, force: true });

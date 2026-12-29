@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { defaults, type Profile, type Passage } from "../src/core/model.ts";
 import { Credentials, readSettings, writeSettings } from "../src/zotero/storage.ts";
 import { ZoteroNotes, usable } from "../src/zotero/annotations.ts";
+import { paperTitle } from "../src/zotero/title.ts";
 import type { ZItem } from "../src/zotero/api.d.ts";
 
 // This file runs in a separate Node test process with no access to a real profile.
@@ -165,4 +166,64 @@ test("a failed native save restores the original in-memory comment without erasi
   };
   await assert.rejects(notes.replace(link, "译文"), /write error/);
   assert.equal(note.annotationComment, "用户写入");
+});
+
+test("existing profiles keep the model default and save both language choices and per-profile effort", () => {
+  prefs.clear();
+  const old = { ...defaults(), engine: profile.id, profiles: [profile], autoSelect: false };
+  const raw = JSON.stringify(old, (k, v) =>
+    ["popupLanguage", "target"].includes(k) ? undefined : v,
+  );
+  prefs.set("lume.settings.v1", raw);
+  assert.deepEqual(readSettings(), old);
+  const next = {
+    ...old,
+    popupLanguage: "en" as const,
+    target: "en" as const,
+    profiles: [
+      { ...profile, reasoningEffort: "high" as const },
+      { ...profile, id: "ai:other" as const },
+    ],
+  };
+  writeSettings(next);
+  assert.deepEqual(readSettings(), next);
+  assert.equal(readSettings().profiles[1].reasoningEffort, undefined);
+});
+
+test("prefer bibliographic titles, ignore placeholder titles, filenames, paths and inaccessible metadata", () => {
+  const item = (value: string) =>
+    ({
+      libraryID: 1,
+      id: 8,
+      getField: (field: string) => (field === "title" ? value : ""),
+    }) as unknown as ZItem;
+  const child = {
+    ...item("Useful attachment title"),
+    parentID: 7,
+    attachmentFilename: "download.pdf",
+  };
+  Object.assign(Zotero.Items, { get: () => item("  A <i>title</i>\nwith x<sup>2</sup>  ") });
+  assert.equal(paperTitle(child), "A title with x2");
+  Object.assign(Zotero.Items, { get: () => undefined });
+  assert.equal(paperTitle(child), "Useful attachment title");
+  for (const raw of [
+    "PDF",
+    "Full Text PDF",
+    "file:///tmp/file.pdf",
+    "/tmp/a",
+    "download",
+    "Doc.PDF",
+    "",
+  ]) {
+    assert.equal(paperTitle({ ...item(raw), attachmentFilename: "download.pdf" }), undefined);
+  }
+  assert.equal(
+    paperTitle({
+      ...item(""),
+      getField() {
+        throw Error("missing");
+      },
+    }),
+    undefined,
+  );
 });

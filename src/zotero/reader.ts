@@ -20,9 +20,41 @@ export function selection(data: PopupData): Passage {
 export function currentView(r: Reader) {
   return r._internalReader?._lastView ?? r._internalReader?._primaryView;
 }
+// The PDF viewer maintains its own selection, independent of window.getSelection().
+export function selectedPassage(r: Reader): Passage | undefined {
+  const view = currentView(r);
+  const ranges = view?._selectionRanges;
+  if (!ranges?.length || ranges.length > 2 || ranges[0].collapsed) return;
+  const [first, next] = Array.from(ranges).sort(
+    (a, b) => a.position.pageIndex - b.position.pageIndex,
+  );
+  if (!first.text?.trim() || !first.position || !first.sortIndex) return;
+  const p = selection(first);
+  p.pageLabel = view?._pdfPages[p.position.pageIndex]?.label || p.pageLabel;
+  if (next) {
+    if (next.position.pageIndex !== p.position.pageIndex + 1) return;
+    p.position.nextPageRects = selection(next).position.rects;
+    p.text = clean(first.text + " " + next.text);
+  }
+  return p;
+}
 export function passages(r: Reader, p: Passage) {
   const view = currentView(r);
   return splitPassage(p, view?._pdfPages);
+}
+
+export function selectionBounds(r: Reader, p: Passage) {
+  try {
+    const view = currentView(r);
+    if (!view?._iframe || !view.getClientRectForPopup) return;
+    const position = Components.utils.cloneInto(p.position, r._iframeWindow);
+    const [, y1, , y2] = view.getClientRectForPopup(position);
+    const offset = view._iframe.getBoundingClientRect().top;
+    if (Number.isFinite(y1) && Number.isFinite(y2))
+      return { top: y1 + offset, bottom: y2 + offset };
+  } catch {
+    // The PDF may be unloading. The native popup still supplies its anchor.
+  }
 }
 
 export class Preview {

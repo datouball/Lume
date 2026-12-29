@@ -354,7 +354,8 @@
       #quick {
         position: fixed;
         z-index: 20;
-        padding: 4px;
+        padding: 8px;
+        width: min(210px, 90vw);
         background: white;
         border: 1px solid var(--line);
         border-radius: 10px;
@@ -364,8 +365,8 @@
         color: var(--green);
         font-size: 13px;
       }
-      #quick button {
-        padding: 6px 9px;
+      #quick:has(.lume-popup.expanded) {
+        width: min(272px, 90vw);
       }
       dialog {
         background: #fffefa;

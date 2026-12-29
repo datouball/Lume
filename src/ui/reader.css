@@ -124,6 +124,7 @@ button:not(:disabled):active {
 }
 button:focus-visible,
 input:focus-visible,
+select:focus-visible,
 textarea:focus-visible,
 .body:focus-visible,
 .separator:focus-visible {
@@ -458,6 +459,41 @@ h3 {
   padding: 5px 8px;
   gap: 6px;
 }
+.history {
+  font-size: 12px;
+  padding: 5px 6px;
+  gap: 4px;
+}
+.area > .lume-copy {
+  padding: 6px 8px;
+  border-top: 1px solid var(--border);
+  min-height: 40px;
+  flex: none;
+}
+.area > .lume-copy .lume-copy-action {
+  font-size: 13px;
+  color: var(--ink);
+  padding-inline: clamp(6px, 3cqw, 13px);
+}
+@container reader (min-width: 360px) {
+  .area > .lume-copy.mac kbd {
+    display: inline;
+  }
+}
+@container reader (min-width: 425px) {
+  .area > .lume-copy kbd {
+    display: inline;
+  }
+}
+@container reader (max-width: 305px) {
+  .history {
+    font-size: 0;
+    gap: 0;
+  }
+  .summary {
+    font-size: 11px;
+  }
+}
 .number {
   font-variant-numeric: tabular-nums;
 }
@@ -777,6 +813,10 @@ h3 {
 .field:disabled {
   opacity: 0.45;
 }
+select.field {
+  cursor: pointer;
+  padding-block: 6px;
+}
 .field::placeholder {
   color: var(--muted);
   opacity: 0.8;
@@ -870,7 +910,7 @@ h3 {
   position: absolute;
   z-index: 40;
   left: 50%;
-  bottom: 55px;
+  bottom: 98px;
   transform: translateX(-50%);
   width: max-content;
   max-width: 90%;
@@ -974,4 +1014,16 @@ h3 {
     animation: none !important;
     transition: none !important;
   }
+}
+.term-source {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--page);
+  color: var(--ink);
+}
+.term-source span {
+  cursor: pointer;
+}
+.term-source span:hover {
+  background: var(--highlight);
 }

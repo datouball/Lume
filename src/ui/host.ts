@@ -3,6 +3,7 @@ import type { Flags, Line, Preferences, Profile } from "../core/model.ts";
 
 export interface Host {
   book: Book;
+  readerId?: string;
   settings: () => Preferences;
   configure: (patch: Partial<Preferences>) => void;
   flags: () => Flags;

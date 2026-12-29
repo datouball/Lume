@@ -11,6 +11,9 @@ import {
 } from "../src/core/model.ts";
 import { identity } from "../src/core/terms.ts";
 import { UI } from "../src/ui/kit.ts";
+import { TranslationPopup, englishPopup } from "../src/ui/popup.ts";
+import { pairOf } from "../src/ui/copy.ts";
+import { contextActions } from "../src/ui/selection.ts";
 import { Panel } from "../src/ui/panel.ts";
 import type { Host } from "../src/ui/host.ts";
 import examples from "./reading.json";
@@ -219,7 +222,7 @@ function select(ids: number[], explicit = false) {
   const allow = settings.autoSelect || explicit;
   return book.select(
     ids.map((i) => cards[i]),
-    { allow },
+    { allow, context: panel.context },
   );
 }
 for (const line of document.querySelectorAll<HTMLElement>("[data-lines]")) {
@@ -248,21 +251,45 @@ const idsOf = (range: Range) =>
   Array.from(sheets.querySelectorAll<HTMLElement>(".en"))
     .filter((el) => range.intersectsNode(el))
     .map((el) => Number(el.dataset.en));
-function quick(rect: DOMRect, actions: HTMLButtonElement[]) {
-  if (!actions.length) return;
-  popup.replaceChildren(...actions);
-  popup.hidden = false;
-  popup.style.left =
-    Math.max(
-      8,
-      Math.min(
-        innerWidth - popup.offsetWidth - 8,
-        rect.left + rect.width / 2 - popup.offsetWidth / 2,
-      ),
-    ) + "px";
-  popup.style.top = (rect.top < 115 ? rect.bottom + 7 : rect.top - popup.offsetHeight - 7) + "px";
+let before: readonly string[] = [];
+let selectedIds: number[] = [];
+sheets.addEventListener("contextmenu", (e) => {
+  const selection = getSelection();
+  if (!selection?.rangeCount || selection.isCollapsed) return;
+  const ids = idsOf(selection.getRangeAt(0));
+  if (!ids.length || !before.length || ids.join() !== selectedIds.join()) return;
+  contextActions(ui, e, [
+    [
+      "拼接在上次之后",
+      () => {
+        popup.hidden = true;
+        return book.select(
+          ids.map((i) => cards[i]),
+          { appendTo: before, exact: true },
+        );
+      },
+    ],
+  ]);
+});
+let activePopup: TranslationPopup | undefined;
+let quickRect: DOMRect | undefined;
+function placeQuick() {
+  const rect = quickRect;
+  if (!rect || popup.hidden) return;
+  const x = rect.left + (rect.width - popup.offsetWidth) / 2;
+  const y = rect.top - popup.offsetHeight - 7;
+  popup.style.left = Math.max(8, Math.min(innerWidth - popup.offsetWidth - 8, x)) + "px";
+  popup.style.top =
+    Math.max(8, Math.min(innerHeight - popup.offsetHeight - 8, y > 8 ? y : rect.bottom + 7)) + "px";
 }
-sheets.addEventListener("pointerup", () => {
+new ResizeObserver(placeQuick).observe(popup);
+document.addEventListener("keydown", (e) => {
+  if (e.defaultPrevented || panel.menus.open || document.querySelector("dialog[open]")) return;
+  if (!popup.hidden && activePopup?.expanded) activePopup.handleKey(e);
+  else if (!aside.hidden) panel.handleKey(e);
+});
+sheets.addEventListener("pointerup", (event) => {
+  if (event.button !== 0) return;
   const current = getSelection();
   if (!current?.rangeCount || current.isCollapsed) return;
   const r = current.getRangeAt(0);
@@ -270,24 +297,34 @@ sheets.addEventListener("pointerup", () => {
   if (!ids.length) return;
   const text = current.toString().trim();
   const rect = r.getBoundingClientRect();
+  before = panel.context;
+  selectedIds = ids;
   void select(ids);
-  const actions = [];
-  if (!settings.autoSelect)
-    actions.push(
-      ui.btn("翻译", () => {
-        popup.hidden = true;
-        return select(ids, true);
-      }),
-    );
-  if (ids.length === 1 && text && text.length <= 120)
-    actions.push(
-      ui.btn("设为术语", () => {
-        current.removeAllRanges();
-        popup.hidden = true;
-        panel.menus.termForm(text);
-      }),
-    );
-  quick(rect, actions);
+  activePopup = new TranslationPopup(ui, {
+    source: ids.map((i) => cards[i].text).join(" "),
+    english: englishPopup(settings.popupLanguage, navigator.language),
+    copy: host.copy,
+    translate: async () => {
+      const lines = await select(ids, true);
+      return { ...pairOf(lines), pairs: lines.map((l) => pairOf([l])) };
+    },
+    translatedTerm: (word, source) => {
+      popup.hidden = true;
+      panel.menus.translatedTerm(word, source);
+    },
+    term:
+      ids.length === 1 && text && text.length <= 120
+        ? () => {
+            current.removeAllRanges();
+            popup.hidden = true;
+            panel.menus.termForm(text);
+          }
+        : undefined,
+  });
+  quickRect = rect;
+  popup.replaceChildren(activePopup.el);
+  popup.hidden = false;
+  placeQuick();
 });
 document.addEventListener("pointerdown", (e) => {
   const el = e.target as Element;
@@ -335,7 +372,6 @@ if (first) {
     book.setTerm({ source: "inference cost", target: "推理成本", keep: false });
     book.setTerm({ source: "routing policy", target: "路由策略", keep: false });
     await select([0, 1, 2, 3, 4, 5, 6], true);
-    await select([1], true);
   })();
 } else if (paper.lastId) {
   const l = book.line(paper.lastId);

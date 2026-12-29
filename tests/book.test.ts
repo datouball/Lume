@@ -322,3 +322,308 @@ test("removing an AI profile cancels unsent work without sending it to a fallbac
   assert.equal(f.calls.length, 0);
   assert.match(f.book.errors.get(line.id)!, /取消/);
 });
+
+test("current selection survives a late first result, background highlights, and reopening", async () => {
+  let finish!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const f = fixture(async (r) => {
+    if (r.source === "Earlier.") await wait;
+    return { translation: "译" + r.source };
+  });
+  const shown: string[][] = [];
+  f.book.watch(({ selection }) => {
+    if (selection) shown.push(selection);
+  });
+  const old = f.book.select([passage("Earlier.")]);
+  const first = passage("Later.", 1);
+  const second = passage("Also later.", 1, 80);
+  const next = f.book.select([first, second]);
+  const ids = f.book.lastSelection();
+  assert.equal(ids.length, 2);
+  assert.equal(f.book.line(ids[0])?.text, first.text);
+  f.notes.set("other", "");
+  const background = f.book.attach("other", "Another.", [passage("Another.", 2)]);
+  finish();
+  await Promise.all([old, next, background]);
+  assert.deepEqual(shown, [["1"], ids]);
+  assert.equal(f.book.paper.lines.length, 4);
+  assert.deepEqual(f.create().lastSelection(), ids);
+  await f.book.select([second]);
+  await f.book.flush();
+  assert.deepEqual(f.create().lastSelection(), ids);
+  assert.equal(f.create().paper.lastId, ids[1]);
+  await f.book.select([first, second]);
+  await f.book.flush();
+  assert.deepEqual(f.create().lastSelection(), ids);
+  await f.book.remove(ids[0]);
+  assert.deepEqual(f.create().lastSelection(), [ids[1]]);
+  await f.book.remove(ids[1]);
+  assert.deepEqual(f.create().lastSelection(), []);
+  assert.equal(f.book.paper.lines.length, 2);
+});
+
+test("reselecting within a paragraph keeps reader-local context and popup scope", async () => {
+  const { book, calls } = fixture();
+  const a = passage("First.");
+  const b = passage("Second sentence.", 0, 60);
+  const c = passage("Third.", 0, 180);
+  const phrase = passage("sentence", 0, 95);
+  await book.select([phrase], { exact: true });
+  const lines = await book.select([a, b, c]);
+  const context = lines.map((l) => l.id);
+  await book.select([passage(b.text, 1)], { origin: "other" });
+  const options = { origin: "reader", context };
+  const events: string[] = [];
+  book.watch(({ focus, withinSelection, origin }) => {
+    if (focus && withinSelection && origin === options.origin) events.push(focus);
+  });
+  assert.deepEqual(await book.select([phrase], { ...options, allow: false }), [lines[1]]);
+  assert.deepEqual(await book.select([b], { ...options, exact: true }), [lines[1]]);
+  assert.deepEqual(
+    (await book.select([phrase], { ...options, exact: true })).map((l) => l.text),
+    [phrase.text],
+  );
+  await book.select([c], options);
+  assert.deepEqual(events, [context[1], context[1], context[1], context[2]]);
+  assert.deepEqual(book.lastSelection(), context);
+  assert.equal(calls.length, 4);
+  await book.select([passage(b.text, 1)], options);
+  assert.equal(book.lastSelection().length, 1);
+  assert.equal(book.line(book.paper.lastId!)?.position.pageIndex, 1);
+});
+
+test("shared paragraph coordinates support unambiguous sentence focus only", async () => {
+  const { book, calls } = fixture();
+  const outer = passage("Same. Middle. Same.");
+  const lines = await book.select(
+    ["Same.", "Middle.", "Same."].map((text, part) => ({
+      ...outer,
+      text,
+      part,
+      grouped: true,
+    })),
+  );
+  const before = calls.length;
+  await book.select([passage("Middle.", 0, 40)]);
+  assert.equal(book.paper.lastId, lines[1].id);
+  assert.deepEqual(
+    book.lastSelection(),
+    lines.map((l) => l.id),
+  );
+  assert.equal(calls.length, before);
+  await book.select([passage("Same.")], { allow: false });
+  assert.equal(book.paper.lastId, lines[1].id);
+});
+
+test("legacy cache opens its focused sentence and does not expose a partial paused selection", async () => {
+  const f = fixture();
+  const a = passage("One."),
+    b = passage("Two.", 2);
+  const [first] = await f.book.select([a, b]);
+  const legacy = f.db.get("doc")!;
+  delete legacy.lastSelection;
+  for (const l of legacy.lines) delete l.target;
+  const restored = f.create();
+  assert.deepEqual(restored.lastSelection(), [first.id]);
+  await restored.select([b, passage("Uncached.", 3)], { allow: false });
+  assert.deepEqual(restored.lastSelection(), [first.id]);
+  await restored.select([a, b]);
+  assert.equal(f.calls.length, 2);
+});
+
+test("direction is part of translation identity and original Chinese glossary rules cannot leak into English results", async () => {
+  const f = fixture(async (request) => {
+    if (request.target === "en") {
+      assert.equal(request.terms.length, 0);
+      return { translation: "English." };
+    }
+    assert.equal(request.terms.length, 1);
+    return { translation: "译文。" };
+  });
+  const sentence = passage("Router.");
+  f.book.setTerm(term("router", "路由器", false));
+  const [zh] = await f.book.select([sentence]);
+  f.settings.target = "en";
+  const [en] = await f.book.select([sentence]);
+  assert.notEqual(zh.id, en.id);
+  assert.equal(en.translation, "English.");
+  f.settings.target = "zh-CN";
+  const [again] = await f.book.select([sentence]);
+  assert.equal(again, zh);
+  assert.equal(f.calls.length, 2);
+  await f.book.translate(en);
+  assert.equal(en.translation, "English.");
+});
+
+test("paper title is read only for AI requests, refreshed on retry and never stored in paper snapshots", async () => {
+  const titles: (string | undefined)[] = [];
+  const f = fixture(async (request) => {
+    titles.push(request.paperTitle);
+    return { translation: "测试结果" };
+  });
+  let reads = 0,
+    title = "Paper A";
+  f.book.options.title = () => {
+    reads++;
+    return title;
+  };
+  const [line] = await f.book.select([passage("Text.")]);
+  assert.equal(reads, 0);
+  f.settings.engine = "ai:one";
+  f.settings.profiles = [
+    {
+      id: "ai:one",
+      base: "http://localhost:3000",
+      name: "Mock",
+      model: "q",
+      temperature: 0.2,
+      seconds: 30,
+    },
+  ];
+  await f.book.translate(line);
+  title = "Paper B";
+  await f.book.translate(line);
+  assert.deepEqual(titles, [undefined, "Paper A", "Paper B"]);
+  assert.doesNotMatch(JSON.stringify(f.db.get("doc")), /Paper A|Paper B/);
+});
+
+function aiFixture(provider: Provider) {
+  const f = fixture(provider);
+  f.settings.engine = "ai:mock";
+  f.settings.profiles = [
+    {
+      id: "ai:mock",
+      base: "http://localhost:3000",
+      name: "mock",
+      model: "mock",
+      temperature: 0,
+      seconds: 30,
+    },
+  ];
+  return f;
+}
+test("one AI request covers the selected paragraph; popup and annotation join it", async () => {
+  const parts = [passage("First."), passage("Next.", 0, 60), passage("Last.", 0, 120)];
+  const f = aiFixture(async (request) => {
+    assert.deepEqual(
+      request.segments,
+      parts.map((p) => p.text),
+    );
+    return {
+      translation: "甲\n乙\n丙",
+      parts: ["甲", "乙", "丙"].map((translation) => ({ translation })),
+    };
+  });
+  f.notes.set("m", "");
+  const [rows, popup] = await Promise.all([
+    f.book.select(parts),
+    f.book.select(parts, { exact: true }),
+    f.book.attach("m", "First. Next. Last.", parts),
+  ]);
+  assert.deepEqual(f.calls, ["First. Next. Last."]);
+  assert.equal(f.notes.get("m"), "甲\n乙\n丙");
+  assert.deepEqual(rows, popup);
+  assert.deepEqual(
+    rows.map((l) => l.translation),
+    ["甲", "乙", "丙"],
+  );
+  await f.book.select([parts[1]]);
+  assert.equal(f.book.lastSelection().length, 3);
+  assert.equal(f.calls.length, 1);
+});
+
+test("a partial AI failure does not write fragments or retry automatically; retry keeps paragraph context", async () => {
+  let count = 0;
+  const f = aiFixture(async () => ({
+    translation: "甲",
+    parts: (++count === 1 ? ["甲"] : ["甲", "乙"]).map((translation) => ({ translation })),
+  }));
+  const rows = await f.book.select([passage("First."), passage("Other.", 0, 100)]);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.book.errors.size, 2);
+  assert.ok(rows.every((l) => !l.translation));
+  await f.book.retry(rows[0]);
+  assert.deepEqual(f.calls, ["First. Other.", "First. Other."]);
+  assert.deepEqual(
+    rows.map((l) => l.translation),
+    ["甲", "乙"],
+  );
+  assert.equal(f.book.errors.size, 0);
+});
+test("AI gets the whole selected passage with cleaned text and protects cached and in-flight manual edits", async () => {
+  let finish!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const f = aiFixture(async (request) => {
+    if (!request.segments) return { translation: "原译" };
+    await ready;
+    return {
+      translation: "甲\n乙\n丙",
+      parts: ["甲", "乙", "丙"].map((translation) => ({ translation })),
+    };
+  });
+  const a = passage("WATERMARK First."),
+    b = passage("Next.", 0, 130),
+    c = passage("Last.", 0, 175);
+  const [first] = await f.book.select([a]);
+  await f.book.edit(first, "已修订", "First.");
+  const job = f.book.select([a, b, c]);
+  await new Promise((resolve) => setImmediate(resolve));
+  await f.book.edit(f.book.paper.lines[1], "保留新修订");
+  finish();
+  const rows = await job;
+  assert.deepEqual(f.calls, [a.text, "First. Next. Last."]);
+  assert.deepEqual(
+    rows.map((l) => l.translation),
+    ["已修订", "保留新修订", "丙"],
+  );
+});
+
+test("append retains selection order across pages, drops duplicates and reopens", async () => {
+  const f = fixture();
+  const a = passage("First.", 1),
+    b = passage("Second.", 0),
+    c = passage("Third.", 1, 160);
+  const [first] = await f.book.select([a]);
+  const before = f.book.lastSelection();
+  const [second] = await f.book.select([b]);
+  await f.book.select([b], { appendTo: before, exact: true });
+  const [third] = await f.book.select([c], { appendTo: f.book.lastSelection(), exact: true });
+  await f.book.select([c], { appendTo: f.book.lastSelection(), exact: true });
+  await f.book.flush();
+  assert.deepEqual(f.create().lastSelection(), [first.id, second.id, third.id]);
+  assert.deepEqual(f.book.paper.lines, [second, first, third]);
+  assert.equal(f.calls.length, 3);
+});
+
+test("cleaning source preserves PDF identity and old translation on failure, and persists for retry", async () => {
+  const p = passage("A WATERMARK router.");
+  let fail = false;
+  const f = fixture(async (r) => {
+    if (fail) throw Error("network");
+    return { translation: r.source + "译" };
+  });
+  const [line] = await f.book.select([p]);
+  await f.book.save(line);
+  await f.book.edit(line, line.translation, "A router.");
+  assert.deepEqual(f.calls, [p.text]);
+  assert.equal(line.text, p.text);
+  assert.equal(f.book.paper.links[0].source, p.text);
+  const restored = f.create();
+  const row = restored.find(p)!;
+  assert.equal(row.sourceOverride, "A router.");
+  fail = true;
+  await restored.retranslate(row, "New router.");
+  assert.equal(row.translation, p.text + "译");
+  assert.ok(restored.errors.has(row.id));
+  assert.equal(restored.find(p), row);
+  fail = false;
+  await restored.translate(row);
+  assert.equal(row.translation, "New router.译");
+  assert.deepEqual(f.calls, [p.text, "New router.", "New router."]);
+  assert.equal(f.notes.get("k1"), row.translation);
+  await assert.rejects(restored.retranslate(row, "  "), /原文/);
+});
